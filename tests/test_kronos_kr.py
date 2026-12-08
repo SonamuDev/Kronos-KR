@@ -95,3 +95,62 @@ def test_summarize_paths_quantile_monotonicity_and_reconciliation() -> None:
         ],
     }
     validate_forecast_payload(payload)
+
+
+def test_kv_cache_matches_uncached_kronos_step_by_step() -> None:
+    import torch
+    from kronos_kr.kronos_arch.kronos import Kronos
+    from kronos_kr.monte_carlo import KronosMonteCarloEngine
+
+    torch.manual_seed(7)
+    small_model = Kronos(
+        s1_bits=4,
+        s2_bits=4,
+        n_layers=2,
+        d_model=32,
+        n_heads=4,
+        ff_dim=64,
+        ffn_dropout_p=0.0,
+        attn_dropout_p=0.0,
+        resid_dropout_p=0.0,
+        token_dropout_p=0.0,
+        learn_te=False,
+    ).eval()
+
+    s1_hist = torch.randint(0, 16, (1, 12))
+    s2_hist = torch.randint(0, 16, (1, 12))
+    stamp = torch.zeros((1, 17, 5))
+
+    # Compare deterministic greedy argmax (top_k=1) between KV-cached and uncached decode_s1/decode_s2
+    gen_pre_kv, gen_post_kv = KronosMonteCarloEngine._prefill_and_sample_kv_cached(
+        model=small_model,
+        s1_single=s1_hist,
+        s2_single=s2_hist,
+        full_stamp_single=stamp,
+        pred_len=5,
+        batch_size=2,
+        temperature=1.0,
+        top_k=1,
+        top_p=1.0,
+    )
+
+    cur_s1 = s1_hist.repeat(2, 1)
+    cur_s2 = s2_hist.repeat(2, 1)
+    stamp_b = stamp.repeat(2, 1, 1)
+    ref_pre = []
+    ref_post = []
+    with torch.no_grad():
+        for step in range(5):
+            L = 12 + step
+            s1_logits, ctx = small_model.decode_s1(cur_s1, cur_s2, stamp_b[:, :L, :])
+            next_s1 = torch.argmax(s1_logits[:, -1, :], dim=-1, keepdim=True)
+            s2_logits = small_model.decode_s2(ctx, next_s1)
+            next_s2 = torch.argmax(s2_logits[:, -1, :], dim=-1, keepdim=True)
+            ref_pre.append(next_s1)
+            ref_post.append(next_s2)
+            cur_s1 = torch.cat([cur_s1, next_s1], dim=1)
+            cur_s2 = torch.cat([cur_s2, next_s2], dim=1)
+
+    assert torch.equal(gen_pre_kv, torch.cat(ref_pre, dim=1))
+    assert torch.equal(gen_post_kv, torch.cat(ref_post, dim=1))
+
