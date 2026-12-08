@@ -1,0 +1,46 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "kronos-kr"
+version = "0.1.0"
+description = "Korean Stock Market (KOSPI/KOSDAQ) K-line Monte Carlo Probability Band Engine powered by Kronos"
+readme = "README.md"
+requires-python = ">=3.11,<3.14"
+dependencies = [
+    "torch==2.7.1",
+    "numpy>=1.26.0",
+    "pandas>=2.2.0",
+    "einops>=0.8.0",
+    "huggingface-hub>=0.26.0",
+    "safetensors>=0.4.5",
+    "tqdm>=4.66.0",
+    "requests>=2.32.0",
+    "finance-datareader>=0.9.90",
+    "beautifulsoup4>=4.12.0",
+    "lxml>=5.2.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.2.0",
+]
+
+[project.scripts]
+kronos-kr = "kronos_kr.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/kronos_kr"]
+
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cu128" }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
