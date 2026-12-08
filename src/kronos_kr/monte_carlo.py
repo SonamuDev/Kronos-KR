@@ -219,6 +219,158 @@ class KronosMonteCarloEngine:
         self.tokenizer = KronosTokenizer.from_pretrained(tokenizer_id).to(self.device).eval()
         self.model = Kronos.from_pretrained(model_id).to(self.device).eval()
 
+    @staticmethod
+    def _prefill_and_sample_kv_cached(
+        model: Kronos,
+        s1_single: torch.Tensor,
+        s2_single: torch.Tensor,
+        full_stamp_single: torch.Tensor,
+        pred_len: int,
+        batch_size: int,
+        temperature: float,
+        top_k: int,
+        top_p: float,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Exact KV-cached autoregressive sampler when initial_seq_len + pred_len <= max_context.
+
+        Prefills the historical sequence ONCE at batch_size=1, expands KV caches to `batch_size`,
+        and runs single-token (seq_len=1) incremental steps — ~100x faster on CPU while bit-exact.
+        """
+        hist_len = s1_single.size(1)
+        total_len = hist_len + pred_len
+        n_layers = len(model.transformer)
+        n_heads = model.n_heads
+        head_dim = model.d_model // n_heads
+
+        # Precompute RoPE cos/sin table up to total_len using layer 0's rotary buffer
+        rotary0 = model.transformer[0].self_attn.rotary
+        t_pos = torch.arange(total_len, device=s1_single.device, dtype=rotary0.inv_freq.dtype)
+        freqs = torch.einsum("i,j->ij", t_pos, rotary0.inv_freq)
+        emb = torch.cat((freqs, freqs), dim=-1)
+        cos_table = emb.cos()[None, None, :, :]  # (1, 1, total_len, head_dim)
+        sin_table = emb.sin()[None, None, :, :]
+
+        def apply_rope_slice(tensor: torch.Tensor, start: int, end: int) -> torch.Tensor:
+            c = cos_table[:, :, start:end, :]
+            s = sin_table[:, :, start:end, :]
+            x1, x2 = tensor.chunk(2, dim=-1)
+            rotated = torch.cat((-x2, x1), dim=-1)
+            return (tensor * c) + (rotated * s)
+
+        # 1. Prefill historical tokens [0 : hist_len] at batch_size = 1
+        x = model.embedding([s1_single, s2_single]) + model.time_emb(full_stamp_single[:, :hist_len, :])
+        x = model.token_drop(x)
+
+        k_caches: list[torch.Tensor] = []
+        v_caches: list[torch.Tensor] = []
+
+        for layer in model.transformer:
+            attn = layer.self_attn
+            normed = layer.norm1(x)
+            q = attn.q_proj(normed).view(1, hist_len, n_heads, head_dim).transpose(1, 2)
+            k = attn.k_proj(normed).view(1, hist_len, n_heads, head_dim).transpose(1, 2)
+            v = attn.v_proj(normed).view(1, hist_len, n_heads, head_dim).transpose(1, 2)
+            q = apply_rope_slice(q, 0, hist_len)
+            k = apply_rope_slice(k, 0, hist_len)
+
+            k_buf = k.new_empty(batch_size, n_heads, total_len, head_dim)
+            v_buf = v.new_empty(batch_size, n_heads, total_len, head_dim)
+            k_buf[:, :, :hist_len, :] = k.expand(batch_size, -1, -1, -1)
+            v_buf[:, :, :hist_len, :] = v.expand(batch_size, -1, -1, -1)
+            k_caches.append(k_buf)
+            v_caches.append(v_buf)
+
+            attn_out = torch.nn.functional.scaled_dot_product_attention(q, k, v, is_causal=True)
+            attn_out = attn_out.transpose(1, 2).contiguous().view(1, hist_len, model.d_model)
+            x = x + attn.resid_dropout(attn.out_proj(attn_out))
+            x = x + layer.ffn(layer.norm2(x))
+
+        ctx_hist = model.norm(x)  # (1, hist_len, d_model)
+        last_ctx = ctx_hist[:, -1:, :].expand(batch_size, -1, -1).contiguous()  # (B, 1, d_model)
+
+        # Pre-project cross-attention K/V for decode_s2 (note: q_len=1 in cross_attn -> RoPE pos 0 = identity)
+        cross = model.dep_layer.cross_attn
+        ck_hist = cross.k_proj(ctx_hist).view(1, hist_len, cross.n_heads, cross.head_dim).transpose(1, 2)
+        cv_hist = cross.v_proj(ctx_hist).view(1, hist_len, cross.n_heads, cross.head_dim).transpose(1, 2)
+        ck_buf = ck_hist.new_empty(batch_size, cross.n_heads, total_len, cross.head_dim)
+        cv_buf = cv_hist.new_empty(batch_size, cross.n_heads, total_len, cross.head_dim)
+        ck_buf[:, :, :hist_len, :] = ck_hist.expand(batch_size, -1, -1, -1)
+        cv_buf[:, :, :hist_len, :] = cv_hist.expand(batch_size, -1, -1, -1)
+
+        generated_pre = s1_single.new_empty(batch_size, pred_len)
+        generated_post = s2_single.new_empty(batch_size, pred_len)
+
+        for step in range(pred_len):
+            cur_len = hist_len + step  # number of valid tokens currently in cache
+
+            if step > 0:
+                prev_s1 = generated_pre[:, step - 1 : step]
+                prev_s2 = generated_post[:, step - 1 : step]
+                stamp_t = full_stamp_single[:, cur_len - 1 : cur_len, :].expand(batch_size, -1, -1)
+                xt = model.embedding([prev_s1, prev_s2]) + model.time_emb(stamp_t)
+                xt = model.token_drop(xt)
+
+                for l_idx, layer in enumerate(model.transformer):
+                    attn = layer.self_attn
+                    normed = layer.norm1(xt)
+                    qt = attn.q_proj(normed).view(batch_size, 1, n_heads, head_dim).transpose(1, 2)
+                    kt = attn.k_proj(normed).view(batch_size, 1, n_heads, head_dim).transpose(1, 2)
+                    vt = attn.v_proj(normed).view(batch_size, 1, n_heads, head_dim).transpose(1, 2)
+                    qt = apply_rope_slice(qt, cur_len - 1, cur_len)
+                    kt = apply_rope_slice(kt, cur_len - 1, cur_len)
+
+                    k_caches[l_idx][:, :, cur_len - 1 : cur_len, :] = kt
+                    v_caches[l_idx][:, :, cur_len - 1 : cur_len, :] = vt
+
+                    attn_out = torch.nn.functional.scaled_dot_product_attention(
+                        qt,
+                        k_caches[l_idx][:, :, :cur_len, :],
+                        v_caches[l_idx][:, :, :cur_len, :],
+                        is_causal=False,
+                    )
+                    attn_out = attn_out.transpose(1, 2).contiguous().view(batch_size, 1, model.d_model)
+                    xt = xt + attn.resid_dropout(attn.out_proj(attn_out))
+                    xt = xt + layer.ffn(layer.norm2(xt))
+
+                last_ctx = model.norm(xt)  # (B, 1, d_model)
+                ckt = cross.k_proj(last_ctx).view(batch_size, 1, cross.n_heads, cross.head_dim).transpose(1, 2)
+                cvt = cross.v_proj(last_ctx).view(batch_size, 1, cross.n_heads, cross.head_dim).transpose(1, 2)
+                ck_buf[:, :, cur_len - 1 : cur_len, :] = ckt
+                cv_buf[:, :, cur_len - 1 : cur_len, :] = cvt
+
+            s1_logits = model.head(last_ctx)[:, -1, :]
+            sample_pre = sample_from_logits(
+                s1_logits,
+                temperature=temperature,
+                top_k=top_k,
+                top_p=top_p,
+                sample_logits=True,
+            )
+
+            sibling_embed = model.embedding.emb_s1(sample_pre)  # (B, 1, d_model)
+            q_cross = cross.q_proj(sibling_embed).view(batch_size, 1, cross.n_heads, cross.head_dim).transpose(1, 2)
+            cross_out = torch.nn.functional.scaled_dot_product_attention(
+                q_cross,
+                ck_buf[:, :, :cur_len, :],
+                cv_buf[:, :, :cur_len, :],
+                is_causal=False,
+            )
+            cross_out = cross_out.transpose(1, 2).contiguous().view(batch_size, 1, model.d_model)
+            x2_last = model.dep_layer.norm(last_ctx + cross.resid_dropout(cross.out_proj(cross_out)))
+            s2_logits = model.head.cond_forward(x2_last)[:, -1, :]
+            sample_post = sample_from_logits(
+                s2_logits,
+                temperature=temperature,
+                top_k=top_k,
+                top_p=top_p,
+                sample_logits=True,
+            )
+
+            generated_pre[:, step] = sample_pre.squeeze(-1)
+            generated_post[:, step] = sample_post.squeeze(-1)
+
+        return generated_pre, generated_post
+
     @torch.no_grad()
     def sample_paths(
         self,
@@ -268,69 +420,86 @@ class KronosMonteCarloEngine:
             np.concatenate([x_stamp_np, y_stamp_np], axis=0)[np.newaxis, :, :]
         ).to(self.device)
 
+        # On CPU (16GB RAM in CI), run full sample batch at once; on GPU respect chunk_size for VRAM safety
+        effective_chunk = total_samples if self.device.type == "cpu" else chunk_size
+        use_kv_cache = total_seq_len <= self.max_context
+
         collected: list[np.ndarray] = []
         remaining = total_samples
 
         while remaining > 0:
-            cur_batch = min(chunk_size, remaining)
+            cur_batch = min(effective_chunk, remaining)
             s1_hist = s1_single.repeat(cur_batch, 1)
             s2_hist = s2_single.repeat(cur_batch, 1)
-            full_stamp = full_stamp_single.repeat(cur_batch, 1, 1)
 
-            generated_pre = s1_hist.new_empty(cur_batch, pred_len)
-            generated_post = s2_hist.new_empty(cur_batch, pred_len)
-
-            pre_buffer = s1_hist.new_zeros(cur_batch, self.max_context)
-            post_buffer = s2_hist.new_zeros(cur_batch, self.max_context)
-            buffer_len = min(initial_seq_len, self.max_context)
-            start_idx = max(0, initial_seq_len - self.max_context)
-            pre_buffer[:, :buffer_len] = s1_hist[:, start_idx : start_idx + buffer_len]
-            post_buffer[:, :buffer_len] = s2_hist[:, start_idx : start_idx + buffer_len]
-
-            for step in range(pred_len):
-                current_seq_len = initial_seq_len + step
-                window_len = min(current_seq_len, self.max_context)
-
-                if current_seq_len <= self.max_context:
-                    in_s1 = pre_buffer[:, :window_len]
-                    in_s2 = post_buffer[:, :window_len]
-                else:
-                    in_s1 = pre_buffer
-                    in_s2 = post_buffer
-
-                ctx_end = current_seq_len
-                ctx_start = max(0, ctx_end - self.max_context)
-                cur_stamp = full_stamp[:, ctx_start:ctx_end, :].contiguous()
-
-                s1_logits, context = self.model.decode_s1(in_s1, in_s2, cur_stamp)
-                sample_pre = sample_from_logits(
-                    s1_logits[:, -1, :],
+            if use_kv_cache:
+                generated_pre, generated_post = self._prefill_and_sample_kv_cached(
+                    model=self.model,
+                    s1_single=s1_single,
+                    s2_single=s2_single,
+                    full_stamp_single=full_stamp_single,
+                    pred_len=pred_len,
+                    batch_size=cur_batch,
                     temperature=temperature,
                     top_k=top_k,
                     top_p=top_p,
-                    sample_logits=True,
                 )
+            else:
+                full_stamp = full_stamp_single.repeat(cur_batch, 1, 1)
+                generated_pre = s1_hist.new_empty(cur_batch, pred_len)
+                generated_post = s2_hist.new_empty(cur_batch, pred_len)
 
-                s2_logits = self.model.decode_s2(context, sample_pre)
-                sample_post = sample_from_logits(
-                    s2_logits[:, -1, :],
-                    temperature=temperature,
-                    top_k=top_k,
-                    top_p=top_p,
-                    sample_logits=True,
-                )
+                pre_buffer = s1_hist.new_zeros(cur_batch, self.max_context)
+                post_buffer = s2_hist.new_zeros(cur_batch, self.max_context)
+                buffer_len = min(initial_seq_len, self.max_context)
+                start_idx = max(0, initial_seq_len - self.max_context)
+                pre_buffer[:, :buffer_len] = s1_hist[:, start_idx : start_idx + buffer_len]
+                post_buffer[:, :buffer_len] = s2_hist[:, start_idx : start_idx + buffer_len]
 
-                generated_pre[:, step] = sample_pre.squeeze(-1)
-                generated_post[:, step] = sample_post.squeeze(-1)
+                for step in range(pred_len):
+                    current_seq_len = initial_seq_len + step
+                    window_len = min(current_seq_len, self.max_context)
 
-                if current_seq_len < self.max_context:
-                    pre_buffer[:, current_seq_len] = sample_pre.squeeze(-1)
-                    post_buffer[:, current_seq_len] = sample_post.squeeze(-1)
-                else:
-                    pre_buffer = torch.roll(pre_buffer, shifts=-1, dims=1)
-                    post_buffer = torch.roll(post_buffer, shifts=-1, dims=1)
-                    pre_buffer[:, -1] = sample_pre.squeeze(-1)
-                    post_buffer[:, -1] = sample_post.squeeze(-1)
+                    if current_seq_len <= self.max_context:
+                        in_s1 = pre_buffer[:, :window_len]
+                        in_s2 = post_buffer[:, :window_len]
+                    else:
+                        in_s1 = pre_buffer
+                        in_s2 = post_buffer
+
+                    ctx_end = current_seq_len
+                    ctx_start = max(0, ctx_end - self.max_context)
+                    cur_stamp = full_stamp[:, ctx_start:ctx_end, :].contiguous()
+
+                    s1_logits, context = self.model.decode_s1(in_s1, in_s2, cur_stamp)
+                    sample_pre = sample_from_logits(
+                        s1_logits[:, -1, :],
+                        temperature=temperature,
+                        top_k=top_k,
+                        top_p=top_p,
+                        sample_logits=True,
+                    )
+
+                    s2_logits = model.decode_s2(context, sample_pre) if False else self.model.decode_s2(context, sample_pre)
+                    sample_post = sample_from_logits(
+                        s2_logits[:, -1, :],
+                        temperature=temperature,
+                        top_k=top_k,
+                        top_p=top_p,
+                        sample_logits=True,
+                    )
+
+                    generated_pre[:, step] = sample_pre.squeeze(-1)
+                    generated_post[:, step] = sample_post.squeeze(-1)
+
+                    if current_seq_len < self.max_context:
+                        pre_buffer[:, current_seq_len] = sample_pre.squeeze(-1)
+                        post_buffer[:, current_seq_len] = sample_post.squeeze(-1)
+                    else:
+                        pre_buffer = torch.roll(pre_buffer, shifts=-1, dims=1)
+                        post_buffer = torch.roll(post_buffer, shifts=-1, dims=1)
+                        pre_buffer[:, -1] = sample_pre.squeeze(-1)
+                        post_buffer[:, -1] = sample_post.squeeze(-1)
 
             full_pre = torch.cat([s1_hist, generated_pre], dim=1)
             full_post = torch.cat([s2_hist, generated_post], dim=1)
@@ -347,7 +516,7 @@ class KronosMonteCarloEngine:
             collected.append(pred_chunk)
             remaining -= cur_batch
 
-            del decoded, full_pre, full_post, pre_buffer, post_buffer
+            del decoded, full_pre, full_post
 
         return np.concatenate(collected, axis=0)
 

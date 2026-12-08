@@ -12,7 +12,7 @@
 ## 클라우드 무서버 자동 실행 (GitHub Actions)
 
 - `.github/workflows/daily-forecast.yml`: 매주 **월~금 16:10 KST**(`07:10 UTC`, 정규장 마감 후)에 GitHub Actions(`ubuntu-latest` CPU 러너)가 자동으로 깨어나 최신 일봉을 수집하고 `Kronos-base` 몬테카를로 추론을 수행합니다.
-- 외부 저장소 인증 토큰이나 시크릿을 단 하나도 저장하지 않는 **Zero-Secret 구조**로, 검증된 `forecasts.json`을 `forecast-data` 브랜치에 단일 스냅샷으로 발행하며 `https://sonamudev.com` 대시보드가 이를 실시간 로드(실패 시 로컬 내장 `/data/forecasts.json` 폴백)합니다.
+- 외부 저장소 인증 토큰이나 시크릿을 단 하나도 저장하지 않는 **Zero-Secret 구조**로, 검증된 `data/forecasts.json`을 `main` 단일 브랜치에 자동 커밋·발행하며 `https://sonamudev.com` 대시보드가 이를 실시간 로드(실패 시 로컬 내장 `/data/forecasts.json` 폴백)합니다.
 
 ## 로컬 빠른 실행
 

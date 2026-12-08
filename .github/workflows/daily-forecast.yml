@@ -21,13 +21,15 @@ concurrency:
 
 jobs:
   forecast:
-    name: Run Kronos-base Monte Carlo & Publish JSON
+    name: Run Kronos-base Monte Carlo & Publish JSON to main
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
 
     steps:
-      - name: Checkout repository
+      - name: Checkout main branch
         uses: actions/checkout@v4
+        with:
+          ref: main
 
       - name: Set up uv and Python 3.12
         uses: astral-sh/setup-uv@v5
@@ -44,27 +46,25 @@ jobs:
       - name: Install dependencies (Linux CPU PyTorch)
         run: uv sync --frozen --no-editable --no-dev
 
-      - name: Run Korean market Monte Carlo inference
+      - name: Run KV-cached Korean market Monte Carlo inference
         run: |
           SAMPLES="${{ inputs.samples || '30' }}"
           uv run --no-editable python predict.py \
             --config config/universe.json \
-            --output /tmp/forecasts.json \
+            --output data/forecasts.json \
             --device cpu \
             --samples "${SAMPLES}"
 
-      - name: Publish verified snapshot to forecast-data branch
+      - name: Commit and push updated forecasts.json to main
         run: |
-          STAMP=$(python3 -c "import json; print(json.load(open('/tmp/forecasts.json'))['latest_market_date'])")
-          WORK_DIR=$(mktemp -d)
-          cp /tmp/forecasts.json "${WORK_DIR}/forecasts.json"
-          cd "${WORK_DIR}"
-          git init -b forecast-data
+          STAMP=$(python3 -c "import json; print(json.load(open('data/forecasts.json'))['latest_market_date'])")
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add forecasts.json
-          git commit -m "data: 한국 시장 Kronos 확률 밴드 일봉 예측 자동 갱신 (${STAMP})"
-          git remote add origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
-          git push --force origin forecast-data
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          git add data/forecasts.json
+          if git diff --cached --quiet; then
+            echo "No changes in data/forecasts.json"
+          else
+            git commit -m "data: 한국 시장 Kronos 확률 밴드 일봉 예측 자동 갱신 (${STAMP})"
+            git pull --rebase -X theirs origin main
+            git push origin main
+          fi
