@@ -1,0 +1,171 @@
+{
+  "inference": {
+    "model_id": "NeoQuasar/Kronos-base",
+    "tokenizer_id": "NeoQuasar/Kronos-Tokenizer-base",
+    "max_context": 512,
+    "lookback_bars": 400,
+    "display_history_bars": 90,
+    "pred_bars": 20,
+    "total_samples": 30,
+    "chunk_size": 10,
+    "temperature": 1.0,
+    "top_p": 0.9,
+    "seed": 42
+  },
+  "assets": [
+    {
+      "id": "KOSPI",
+      "code": "KS11",
+      "naver_symbol": "KOSPI",
+      "name": "코스피 지수",
+      "market": "INDEX",
+      "sector": "대표지수",
+      "kind": "index",
+      "unit": "pt",
+      "decimals": 2
+    },
+    {
+      "id": "KOSDAQ",
+      "code": "KQ11",
+      "naver_symbol": "KOSDAQ",
+      "name": "코스닥 지수",
+      "market": "INDEX",
+      "sector": "대표지수",
+      "kind": "index",
+      "unit": "pt",
+      "decimals": 2
+    },
+    {
+      "id": "005930",
+      "code": "005930",
+      "naver_symbol": "005930",
+      "name": "삼성전자",
+      "market": "KOSPI",
+      "sector": "반도체",
+      "kind": "stock",
+      "unit": "원",
+      "decimals": 0
+    },
+    {
+      "id": "000660",
+      "code": "000660",
+      "naver_symbol": "000660",
+      "name": "SK하이닉스",
+      "market": "KOSPI",
+      "sector": "반도체",
+      "kind": "stock",
+      "unit": "원",
+      "decimals": 0
+    },
+    {
+      "id": "373220",
+      "code": "373220",
+      "naver_symbol": "373220",
+      "name": "LG에너지솔루션",
+      "market": "KOSPI",
+      "sector": "2차전지",
+      "kind": "stock",
+      "unit": "원",
+      "decimals": 0
+    },
+    {
+      "id": "207940",
+      "code": "207940",
+      "naver_symbol": "207940",
+      "name": "삼성바이오로직스",
+      "market": "KOSPI",
+      "sector": "바이오",
+      "kind": "stock",
+      "unit": "원",
+      "decimals": 0
+    },
+    {
+      "id": "005380",
+      "code": "005380",
+      "naver_symbol": "005380",
+      "name": "현대차",
+      "market": "KOSPI",
+      "sector": "자동차",
+      "kind": "stock",
+      "unit": "원",
+      "decimals": 0
+    },
+    {
+      "id": "000270",
+      "code": "000270",
+      "naver_symbol": "000270",
+      "name": "기아",
+      "market": "KOSPI",
+      "sector": "자동차",
+      "kind": "stock",
+      "unit": "원",
+      "decimals": 0
+    },
+    {
+      "id": "012450",
+      "code": "012450",
+      "naver_symbol": "012450",
+      "name": "한화에어로스페이스",
+      "market": "KOSPI",
+      "sector": "방산·우주",
+      "kind": "stock",
+      "unit": "원",
+      "decimals": 0
+    },
+    {
+      "id": "105560",
+      "code": "105560",
+      "naver_symbol": "105560",
+      "name": "KB금융",
+      "market": "KOSPI",
+      "sector": "금융",
+      "kind": "stock",
+      "unit": "원",
+      "decimals": 0
+    },
+    {
+      "id": "068270",
+      "code": "068270",
+      "naver_symbol": "068270",
+      "name": "셀트리온",
+      "market": "KOSPI",
+      "sector": "바이오",
+      "kind": "stock",
+      "unit": "원",
+      "decimals": 0
+    },
+    {
+      "id": "035420",
+      "code": "035420",
+      "naver_symbol": "035420",
+      "name": "NAVER",
+      "market": "KOSPI",
+      "sector": "플랫폼·AI",
+      "kind": "stock",
+      "unit": "원",
+      "decimals": 0
+    },
+    {
+      "id": "196170",
+      "code": "196170",
+      "naver_symbol": "196170",
+      "name": "알테오젠",
+      "market": "KOSDAQ",
+      "sector": "바이오",
+      "kind": "stock",
+      "unit": "원",
+      "decimals": 0
+    },
+    {
+      "id": "247540",
+      "code": "247540",
+      "naver_symbol": "247540",
+      "name": "에코프로비엠",
+      "market": "KOSDAQ",
+      "sector": "2차전지",
+      "kind": "stock",
+      "unit": "원",
+      "decimals": 0
+    }
+  ]
+}
