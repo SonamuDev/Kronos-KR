@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+output/
+data/cache/
+site-repo/
+.taste-skill/
+.DS_Store
