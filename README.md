@@ -9,7 +9,12 @@
 - **한국 시장 일봉 자동 수집 및 KRX 영업일 캘린더**: 네이버 금융 KRX 일봉 차트 API(1차)와 `FinanceDataReader`(2차 백업) 이중 수집기로 KOSPI/KOSDAQ 지수 및 시총 상위 대표주 데이터를 수집하고, 한국 공휴일·대체공휴일·연말 휴장일을 반영한 미래 영업일 타임스탬프를 생성합니다.
 - **변동성 레짐(확장/보합/수렴) 정량화**: 직전 20거래일 실현 변동 폭 대비 향후 20거래일 예측 밴드 코리더(`p90 - p10`) 비율을 계산해 변동성 폭발·수렴 구간을 식별합니다.
 
-## 빠른 실행
+## 클라우드 무서버 자동 실행 (GitHub Actions)
+
+- `.github/workflows/daily-forecast.yml`: 매주 **월~금 16:10 KST**(`07:10 UTC`, 정규장 마감 후)에 GitHub Actions(`ubuntu-latest` CPU 러너)가 자동으로 깨어나 최신 일봉을 수집하고 `Kronos-base` 몬테카를로 추론을 수행합니다.
+- 외부 저장소 인증 토큰이나 시크릿을 단 하나도 저장하지 않는 **Zero-Secret 구조**로, 검증된 `forecasts.json`을 `forecast-data` 브랜치에 단일 스냅샷으로 발행하며 `https://sonamudev.com` 대시보드가 이를 실시간 로드(실패 시 로컬 내장 `/data/forecasts.json` 폴백)합니다.
+
+## 로컬 빠른 실행
 
 ```powershell
 # 1. 가상환경 동기화 (PyTorch CUDA 12.8 포함)
