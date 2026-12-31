@@ -1,7 +1,7 @@
 {
   "schema_version": "1.0",
-  "generated_at": "2026-12-31 00:03 KST",
-  "generated_at_iso": "2026-12-31T00:03:04.845718+09:00",
+  "generated_at": "2027-01-01 00:15 KST",
+  "generated_at_iso": "2027-01-01T00:15:29.164370+09:00",
   "latest_market_date": "2026-12-30",
   "engine_meta": {
     "model_id": "NeoQuasar/Kronos-base",
@@ -10,7 +10,7 @@
     "device": "cpu",
     "gpu_name": "CPU",
     "peak_vram_mb": 0.0,
-    "elapsed_sec": 60.7,
+    "elapsed_sec": 51.71,
     "lookback_bars": 400,
     "pred_bars": 20,
     "total_samples": 30,
